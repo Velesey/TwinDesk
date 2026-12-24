@@ -49,6 +49,7 @@ const EVENTS_KEEP = 4;
 const WINDOW = 64; // replay window, as WireGuard's
 const RESEND_FOR_MS = 3000; // … and with each ping this long after the last move
 const HOLD_MAX = 512; // events held for a gap, at most (the WSS copy always fills it)
+const DROVE_KEEP = 4; // crossings we drove, kept for the numbers that come late (LaneMesh.skip)
 const WSS_HOLD_MAX = 4096; // a gap on WSS itself that never fills: past this many held, skip it
 
 // General › Advanced › Input protocol: "tcp" (tdv1) keeps every move and event on the TCP session, "udp"
@@ -773,6 +774,14 @@ class EventOrder {
   }
 }
 
+// LaneDrive.skip on this lane (null: none now).
+function skipOn(lane, e, sendWss) {
+  if (lane && !lane.native) return; // our own lane numbers here: nothing of the helper's to fill
+  const m = { t: 'k.ku', es: e.es, route: e.route, mn: e.mn, mc: e.mc };
+  sendWss(m);
+  if (lane && lane.up) lane.sendEvent(m);
+}
+
 // kvm.js glue, driving: getLane() -> the lane or null (none, Bluetooth, an older app).
 class LaneDrive {
   constructor(getLane) {
@@ -848,12 +857,7 @@ class LaneDrive {
   // With no lane (Bluetooth, the lane gone) it still goes on WSS: the helper keeps numbering and
   // event() sends its numbered events there, so a missing number would hold every later one.
   skip(e, sendWss) {
-    if (!e || !Number.isInteger(e.es)) return;
-    const lane = this.getLane();
-    if (lane && !lane.native) return; // our own lane numbers here: nothing of the helper's to fill
-    const m = { t: 'k.ku', es: e.es, route: e.route, mn: e.mn, mc: e.mc };
-    sendWss(m);
-    if (lane && lane.up) lane.sendEvent(m);
+    if (e && Number.isInteger(e.es)) skipOn(this.getLane(), e, sendWss);
   }
 
   // Moves never wait for the WSS backlog while they go on the lane.
@@ -1040,12 +1044,36 @@ const LANE_TYPES = new Set(['k.md', 'k.mu', 'k.wh', 'k.kd', 'k.ku', 'k.ge', 'k.m
 //   lane(id) -> that device's lane while it can carry input (null: none, Bluetooth, the phone bridge);
 //   il(id) -> that device's lane object, started or not (null: none);
 //   partner() -> the device we drive or are driven by; route() -> the crossing we're driven by;
+//   send(id, msg) -> to that device's socket;
 //   move(dx, dy, id), deliver(msg, id) -> as WSS input from that device.
 class LaneMesh {
   constructor(o) {
     this.o = o;
     this.drive = new LaneDrive(() => this.o.lane(this.o.partner()));
     this.lanes = new Map(); // id -> {lane, driven}
+    this.drove = []; // the last crossings we drove, newest first: {route, id}
+  }
+
+  // We drive the partner from this crossing.
+  driving(route) {
+    this.drove.unshift({ route: route >>> 0, id: this.o.partner() });
+    if (this.drove.length > DROVE_KEEP) this.drove.pop();
+    this.drive.reset(route);
+  }
+
+  // An event the helper numbered in a crossing before this one (a jump straight to another device): not for
+  // the device we drive now, whose lane has numbers of its own. skip() it.
+  late(e) {
+    return !!e && Number.isInteger(e.es) && this.drove.length > 0 && (e.route >>> 0) !== this.drove[0].route;
+  }
+
+  // LaneDrive.skip, to the device its crossing drove. Home again there's no partner: an event numbered while
+  // the way home was on the wire lost its number, and that device held every later move and click for it.
+  skip(e) {
+    if (!e || !Number.isInteger(e.es)) return;
+    const c = this.drove.find((x) => x.route === (e.route >>> 0));
+    const id = c ? c.id : this.o.partner();
+    if (id) skipOn(this.o.lane(id), e, (m) => this.o.send(id, m));
   }
 
   // A device came up: its lane's input goes to us, with an order of its own (each lane numbers its

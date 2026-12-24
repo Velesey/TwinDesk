@@ -77,6 +77,7 @@ class Kvm extends EventEmitter {
       lane: (id) => (!id || (this.local && this.local.drives(id)) ? null : this._session(id) && this._session(id).lane()),
       il: (id) => (this._session(id) && this._session(id).il) || null,
       partner: () => this.partner,
+      send: (id, m) => this._send(id, m),
       route: () => this.peerRoute,
       move: (dx, dy, id) => this._laneMove(dx, dy, id),
       deliver: (m, id) => (m.t === P.T.K_GESTURE ? this._onGesture(m, id) : this._onK(m, id)),
@@ -730,7 +731,7 @@ class Kvm extends EventEmitter {
     }
     this.viaSide = via && fields.where.side ? P.opposite(fields.where.side) : null; // our edge that leads to the phone
     this.partner = target;
-    this.lanes.drive.reset(this.route);
+    this.lanes.driving(this.route);
     this.keyboardOnly = !fields.where.side;
     this._setMode('driving', '');
     this.input.releaseAll();
@@ -896,10 +897,10 @@ class Kvm extends EventEmitter {
       case 'ev': {
         if (!ev.ev) return;
         const e = ev.ev;
-        if (this.mode !== 'driving') return this.lanes.drive.skip(e, this._driveWss); // numbered by the helper's lane: its number goes all the same
-        if (this.jumpKeys.intercept(e)) return; // a jump shortcut: to that device, not typed there
+        if (this.mode !== 'driving' || this.lanes.late(e)) return this.lanes.skip(e); // numbered by the helper's lane: its number goes all the same
+        if (this.jumpKeys.intercept(e)) return this.lanes.skip(e); // a jump shortcut: to that device, not typed there
         if (this.local && this.local.drives(this.partner) && this._lockKeyHere(e)) return; // a phone has no lock key: ours counts there
-        if (this.fileClip && this.fileClip.intercept(e)) return this.lanes.drive.skip(e, this._driveWss); // copy/paste shortcut: done over there
+        if (this.fileClip && this.fileClip.intercept(e)) return this.lanes.skip(e); // copy/paste shortcut: done over there
         if (e.t === P.T.K_MOVE) {
           this.lanes.drive.nativeTotals(e); // the helper's lane is down: its totals go with the move
           this.moves.add(e.dx, e.dy);

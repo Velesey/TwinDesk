@@ -167,4 +167,70 @@ test('B without a lane (an older app): A sends everything on the WSS as before',
   }
 });
 
+// The helper's native lane (native/tdfast): it numbers the clicks, keys, wheel and gestures itself, and a
+// number the other side never gets holds every later move and click there. Here the numbers are the
+// test's, and the moves reach B's lane as A's helper would send them.
+async function nativeDrive() {
+  const { A, B } = await drive();
+  const lane = A.hub.sessions.get(B.id).lane();
+  await waitFor(() => lane.up, 'the lane is up');
+  lane.native = true;
+  let es = 0;
+  let mn = 0;
+  return {
+    A,
+    B,
+    ev: (ev, route) => A.helper.emit('event', 'ev', { ev: { ...ev, es: ++es, route, mn, mc: [mn, 0] } }),
+    move: (route) => { mn++; B.hub.sessions.get(A.id).il.emit('move', { route, mn, es, cx: mn, cy: 0 }); },
+    across: async () => {
+      mn = 0;
+      A.helper.emit('event', 'edge', { side: 'right', offset: 0.5 });
+      await waitFor(() => A.kvm.mode === 'driving' && B.kvm.mode === 'driven' && B.kvm.peerRoute === A.kvm.route, 'A drives B again');
+    },
+    end: () => { lane.native = false; close(A, B); },
+  };
+}
+
+test('an event numbered while the way home was on the wire: its number still goes, the next crossing moves', async () => {
+  const x = await nativeDrive();
+  const { A, B } = x;
+  try {
+    const first = A.kvm.route;
+    x.ev({ t: T.K_DOWN, b: 0 }, first);
+    x.ev({ t: T.K_UP, b: 0 }, first);
+    x.move(first);
+    await waitFor(() => injected(B).rest.length === 2 && injected(B).dx > 0, 'B gets the click and the move');
+    B.helper.emit('event', 'return', { side: 'left', offset: 0.5 });
+    await waitFor(() => A.kvm.mode === 'home' && B.kvm.mode === 'home', 'the pointer went back to A');
+    x.ev({ t: T.K_WHEEL, dx: 0, dy: 1, mode: 'line' }, first); // the end of a scroll
+    await x.across();
+    const before = injected(B).dx;
+    x.move(A.kvm.route);
+    await waitFor(() => injected(B).dx > before, 'the pointer moves on B on the next crossing');
+    x.ev({ t: T.K_DOWN, b: 0 }, A.kvm.route);
+    await waitFor(() => injected(B).rest.length === 3, 'B gets the next click');
+    assert.deepStrictEqual(injected(B).rest, ['k.md:0', 'k.mu:0', 'k.md:0'], 'the late scroll itself goes nowhere');
+  } finally {
+    x.end();
+  }
+});
+
+test('a jump shortcut: not typed on B, but the numbers of its keys go', async () => {
+  const x = await nativeDrive();
+  const { A, B } = x;
+  try {
+    A.settings.kvm.jumps = { self: 'Control+Alt+1' };
+    const first = A.kvm.route;
+    for (const code of ['ControlLeft', 'AltLeft', 'Digit1']) x.ev({ t: T.K_KEY_DOWN, code }, first);
+    await waitFor(() => A.kvm.mode === 'home' && B.kvm.mode === 'home', 'the shortcut took the pointer home');
+    await x.across();
+    const before = injected(B).dx;
+    x.move(A.kvm.route);
+    await waitFor(() => injected(B).dx > before, 'the pointer moves on B on the next crossing');
+    assert.ok(!injected(B).rest.includes('k.kd:Digit1'), 'the shortcut is not typed on B');
+  } finally {
+    x.end();
+  }
+});
+
 runTests(tests);

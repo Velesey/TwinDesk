@@ -69,6 +69,7 @@ class Kvm {
       lane: (id) => (!id || (this.local && this.local.drives(id)) ? null : this._session(id) && this._session(id).lane()),
       il: (id) => (this._session(id) && this._session(id).il) || null,
       partner: () => this.partner,
+      send: (id, m) => this._send(id, m),
       route: () => this.peerRoute,
       move: (dx, dy, id) => this._laneMove(dx, dy, id),
       deliver: (m, id) => (m.t === P.T.K_GESTURE ? this._onGesture(m, id) : this._inject(m, id)),
@@ -713,10 +714,10 @@ class Kvm {
         else console.log('[kvm] push at ' + msg.side + ' edge (' + msg.x + ',' + msg.y + ') is not the outer edge; monitors ' + msg.monitors);
         break;
       case 'ev':
-        if (this.mode === 'driving' && msg.ev && (K_TYPES.has(msg.ev.t) || (msg.ev.t === T.K_GESTURE && this.cfg.gestures !== false))) {
-          if (this.jumpKeys.intercept(msg.ev)) break; // a jump shortcut: to that device, not typed there
+        if (this.mode === 'driving' && msg.ev && !this.lanes.late(msg.ev) && (K_TYPES.has(msg.ev.t) || (msg.ev.t === T.K_GESTURE && this.cfg.gestures !== false))) {
+          if (this.jumpKeys.intercept(msg.ev)) { this.lanes.skip(msg.ev); break; } // a jump shortcut: to that device, not typed there
           if (this.local && this.local.drives(this.partner) && this._lockKeyHere(msg.ev)) break; // a phone has no lock key: ours counts there
-          if (this.fileClip && this.fileClip.intercept(msg.ev)) { this.lanes.drive.skip(msg.ev, this._driveWss); break; } // copy/paste shortcut: done over there
+          if (this.fileClip && this.fileClip.intercept(msg.ev)) { this.lanes.skip(msg.ev); break; } // copy/paste shortcut: done over there
           if (msg.ev.t === T.K_MOVE) { // moves are summed (shared/kvm-moves.js)
             this.lanes.drive.nativeTotals(msg.ev); // the helper's lane is down: its totals go with the move
             this.moves.add(Number(msg.ev.dx) || 0, Number(msg.ev.dy) || 0);
@@ -725,7 +726,7 @@ class Kvm {
           this._flushMove(); // a click goes where the moves before it took the pointer
           this._driveEvent(this.keys.tag(msg.ev)); // keys with the letter they type here (shared/keylayout.js)
           if (msg.ev.t === T.K_UP && msg.ev.b === P.BUTTON.LEFT) this.dragPending = false; // released on the Mac
-        } else if (msg.ev) this.lanes.drive.skip(msg.ev, this._driveWss); // numbered by the helper's lane but not sent: its number goes all the same
+        } else if (msg.ev) this.lanes.skip(msg.ev); // numbered by the helper's lane but not sent: its number goes all the same
         break;
       // Shaken while driving (the helper's capture spots it, natively): the pointer comes home (kvm.shakeHome).
       case 'shake':
@@ -794,7 +795,7 @@ class Kvm {
     const k = this.cfg;
     this.keyboardOnly = !where.side; // the hotkey in keyboard-only mode (edge crossings carry a side)
     this.partner = id || null;
-    this.lanes.drive.reset(this.route);
+    this.lanes.driving(this.route);
     this._drive({ t: T.KVM_TAKE, route: this.route, ...where, mouse: !!k.mouse && !this.keyboardOnly, keyboard: !!k.keyboard });
     const to = this.partner;
     if (to && !(this.local && this.local.drives(to))) this.caps.handOver((m) => this._send(to, m)); // our Caps Lock, there
